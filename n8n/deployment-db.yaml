@@ -1,0 +1,61 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: n8n-db
+  namespace: n8n
+spec:
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app: n8n-db
+  template:
+    metadata:
+      labels:
+        app: n8n-db
+      annotations:
+        # Same as Nextcloud: dump the DB right before Velero backs up the volume,
+        # since Kopia's file-by-file copy of the live PGDATA isn't guaranteed to be
+        # consistent. Uncompressed (-Z 0) so Kopia can deduplicate it between days.
+        pre.hook.backup.velero.io/container: postgres
+        pre.hook.backup.velero.io/command: '["/bin/sh", "-c", "pg_dump -U n8n -d n8n -Fc -Z 0 -f /var/lib/postgresql/data/n8n.dump.tmp && mv /var/lib/postgresql/data/n8n.dump.tmp /var/lib/postgresql/data/n8n.dump"]'
+        pre.hook.backup.velero.io/timeout: 5m
+    spec:
+      containers:
+        - name: postgres
+          image: postgres:16.15
+          imagePullPolicy: IfNotPresent
+          ports:
+            - name: postgres
+              containerPort: 5432
+          env:
+            - name: POSTGRES_DB
+              value: n8n
+            - name: POSTGRES_USER
+              value: n8n
+            - name: POSTGRES_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: n8n-secret
+                  key: db-password
+            - name: PGDATA
+              value: /var/lib/postgresql/data/pgdata
+          volumeMounts:
+            - name: db-data
+              mountPath: /var/lib/postgresql/data
+          readinessProbe:
+            exec:
+              command: [pg_isready, -U, n8n]
+            initialDelaySeconds: 10
+            periodSeconds: 10
+          resources:
+            requests:
+              cpu: 20m
+              memory: 64Mi
+            limits:
+              memory: 512Mi
+      volumes:
+        - name: db-data
+          persistentVolumeClaim:
+            claimName: n8n-db

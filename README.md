@@ -17,6 +17,7 @@ The cluster is one part of a small self-hosted setup:
 |---|---|---|---|
 | Vaultwarden | `vaultwarden` | Kustomize | vault.foerst.haus |
 | rmfakecloud (reMarkable cloud replacement) | `rmfakecloud` | Kustomize | rm.foerst.haus |
+| n8n (workflow automation) | `n8n` | Kustomize (incl. Postgres) | n8n.foerst.haus |
 | Sonarr / Radarr / Prowlarr / SABnzbd / Bindery | `arr` | Kustomize | sonarr/radarr/prowlarr/sabnzbd/bindery.foerst.haus |
 | Audiobookshelf | `audiobookshelf` | Kustomize | books.foerst.haus |
 | Jellyfin | `jellyfin` | Kustomize | media.foerst.haus |
@@ -24,14 +25,14 @@ The cluster is one part of a small self-hosted setup:
 | Immich | `immich` | Helm + Kustomize (Postgres) | photos.foerst.haus |
 | Nextcloud | `nextcloud` | Helm + Kustomize (Postgres, Redis) | cloud.foerst.haus |
 
-Immich and Nextcloud run their own Postgres (and Nextcloud its own Redis) as plain `Deployment`s in the app folder instead of the charts' bundled Bitnami subcharts, wired in via `externalDatabase`/`externalRedis`.
+Immich and Nextcloud run their own Postgres (and Nextcloud its own Redis) as plain `Deployment`s in the app folder instead of the charts' bundled Bitnami subcharts, wired in via `externalDatabase`/`externalRedis`. n8n has no Helm chart here either and runs with its own Postgres (`n8n/deployment-db.yaml`) next to it.
 
 ## Platform
 
 - **Traefik**: K3s' bundled one, tweaked via a `HelmChartConfig` (`traefik/helmchartconfig.yaml`): HTTP permanently redirects to HTTPS, HSTS (1 year, no `includeSubDomains`) on every host via an entrypoint middleware (`traefik/middleware-hsts.yaml`), `externalTrafficPolicy: Local` so apps see the real client IP instead of ServiceLB's SNAT address (needed for Nextcloud's brute-force protection and useful logs), a 600s `readTimeout` for large uploads (Traefik v3's default is 60s), and requests/limits
 - **NetworkPolicies**: every app namespace has a default-deny ingress policy and only accepts traffic from its own namespace (app ↔ DB/Redis) and from Traefik (`<app>/networkpolicy.yaml`); egress is unrestricted. K3s enforces them via its embedded kube-router
 - **cert-manager** + a `ClusterIssuer` (`letsencrypt-dns`, Cloudflare DNS-01) for TLS on every Ingress
-- **Velero** (`velero` namespace): daily backup at 03:00, 30-day retention, all namespaces except `kube-system`/`velero`. Object storage is a Garage (S3-compatible) instance reachable over Netbird. No CSI snapshotter for `local-path`/NFS, so PV data is backed up via Velero's node-agent (Kopia). Since Kopia copies files one by one, the live DB files aren't guaranteed to be consistent, so the databases get dumped right before their volume is backed up: Nextcloud's Postgres via a Velero pre-backup hook (`pg_dump` → `nextcloud.dump` next to `pgdata/` on the same PVC), Vaultwarden via a hook running `vaultwarden backup` (→ `/data/db-backup.sqlite3`), and Immich writes its own daily dumps to `<library>/backups`. Immich's ML model cache and Valkey job queue are excluded from backups (both are rebuilt on their own). After a restore, use these dumps if the restored DB files turn out to be broken. Velero never removes the Kopia repo of a deleted namespace; `make velero-prune-repos` does, once no backup references it anymore.
+- **Velero** (`velero` namespace): daily backup at 03:00, 30-day retention, all namespaces except `kube-system`/`velero`. Object storage is a Garage (S3-compatible) instance reachable over Netbird. No CSI snapshotter for `local-path`/NFS, so PV data is backed up via Velero's node-agent (Kopia). Since Kopia copies files one by one, the live DB files aren't guaranteed to be consistent, so the databases get dumped right before their volume is backed up: Nextcloud's and n8n's Postgres via a Velero pre-backup hook (`pg_dump` → `nextcloud.dump`/`n8n.dump` next to `pgdata/` on the same PVC), Vaultwarden via a hook running `vaultwarden backup` (→ `/data/db-backup.sqlite3`), and Immich writes its own daily dumps to `<library>/backups`. Immich's ML model cache and Valkey job queue are excluded from backups (both are rebuilt on their own). After a restore, use these dumps if the restored DB files turn out to be broken. Velero never removes the Kopia repo of a deleted namespace; `make velero-prune-repos` does, once no backup references it anymore.
 - **Monitoring**: `kube-state-metrics` (NodePort 30080) and `node-exporter` (hostNetwork, :9100) (Helm, namespace `monitoring`) plus NodePorts for Traefik's (30090) and Velero's (30091) built-in metrics — no in-cluster Prometheus, scraped by one elsewhere on the LAN.
 
 ## Restore test
@@ -66,7 +67,7 @@ make traefik                      # Traefik overrides (client IP, upload timeout
 make cert-manager clusterissuer   # TLS
 make velero                       # backups
 make monitoring                   # metrics
-make arr audiobookshelf jellyfin vaultwarden rmfakecloud homarr immich nextcloud
+make arr audiobookshelf jellyfin vaultwarden rmfakecloud n8n homarr immich nextcloud
 # or: make all
 ```
 
@@ -86,6 +87,7 @@ make arr audiobookshelf jellyfin vaultwarden rmfakecloud homarr immich nextcloud
 | `nextcloud-secret` | `nextcloud` | `admin-user`, `admin-password`, `postgresql-username`, `postgresql-password`, `redis-password` |
 | `vaultwarden-secret` | `vaultwarden` | `ADMIN_TOKEN` |
 | `rmfakecloud-secret` | `rmfakecloud` | `JWT_SECRET_KEY` (`openssl rand -base64 48`; changing it logs out the tablet) |
+| `n8n-secret` | `n8n` | `N8N_ENCRYPTION_KEY` (encrypts stored credentials; keep a copy outside the cluster, without it they can't be decrypted), `db-password` |
 
 `arr`, `audiobookshelf`, and `jellyfin` need no secrets.
 
